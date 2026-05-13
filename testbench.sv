@@ -252,6 +252,88 @@ class ahb_boundary_data_seq extends ahb_base_seq;
 endclass : ahb_boundary_data_seq
 
 // -------------------------------------------------------------------
+// Walking ones/zeros sequence
+// Shifts a single '1' bit through all 32 positions on every register.
+// Then repeats with walking zeros (all ones with one bit cleared).
+// Catches stuck-at faults on individual data lines and address decode.
+// -------------------------------------------------------------------
+class ahb_walking_ones_seq extends ahb_base_seq;
+    `uvm_object_utils(ahb_walking_ones_seq)
+
+    // Valid register addresses
+    localparam bit [31:0] REGS [4] = '{32'h00, 32'h04, 32'h08, 32'h0C};
+
+    function new(string name = "ahb_walking_ones_seq");
+        super.new(name);
+    endfunction
+
+    virtual task body();
+        `uvm_info("SEQ", "=== Walking Ones/Zeros Sequence ===", UVM_LOW)
+        foreach (REGS[r]) begin
+            // Walking ones: 00000001, 00000002, 00000004, ... 80000000
+            for (int b = 0; b < 32; b++) begin
+                do_write(REGS[r], 32'h1 << b);
+                do_read (REGS[r]);
+            end
+            // Walking zeros: FFFFFFFE, FFFFFFFD, FFFFFFFB, ... 7FFFFFFF
+            for (int b = 0; b < 32; b++) begin
+                do_write(REGS[r], ~(32'h1 << b));
+                do_read (REGS[r]);
+            end
+        end
+    endtask
+
+endclass : ahb_walking_ones_seq
+
+// -------------------------------------------------------------------
+// Register non-interference sequence
+// Writes a unique value to each register, then after every write
+// reads ALL four registers to confirm no other register was disturbed.
+// Catches address-decode bugs where a write hits multiple registers.
+// -------------------------------------------------------------------
+class ahb_reg_noninterference_seq extends ahb_base_seq;
+    `uvm_object_utils(ahb_reg_noninterference_seq)
+
+    function new(string name = "ahb_reg_noninterference_seq");
+        super.new(name);
+    endfunction
+
+    virtual task body();
+        `uvm_info("SEQ", "=== Register Non-Interference Sequence ===", UVM_LOW)
+
+        // Phase 1: clear all registers
+        do_write(32'h00, 32'h0000_0000);
+        do_write(32'h04, 32'h0000_0000);
+        do_write(32'h08, 32'h0000_0000);
+        do_write(32'h0C, 32'h0000_0000);
+
+        // Phase 2: write reg[0] only, read all four — only reg[0] should change
+        do_write(32'h00, 32'hDEAD_0000);
+        do_read(32'h00); do_read(32'h04); do_read(32'h08); do_read(32'h0C);
+
+        // Phase 3: write reg[1] only, read all four
+        do_write(32'h04, 32'hDEAD_0004);
+        do_read(32'h00); do_read(32'h04); do_read(32'h08); do_read(32'h0C);
+
+        // Phase 4: write reg[2] only, read all four
+        do_write(32'h08, 32'hDEAD_0008);
+        do_read(32'h00); do_read(32'h04); do_read(32'h08); do_read(32'h0C);
+
+        // Phase 5: write reg[3] only, read all four
+        do_write(32'h0C, 32'hDEAD_000C);
+        do_read(32'h00); do_read(32'h04); do_read(32'h08); do_read(32'h0C);
+
+        // Phase 6: overwrite all with distinct patterns and verify
+        do_write(32'h00, 32'hAAAA_0000);
+        do_write(32'h04, 32'hBBBB_0004);
+        do_write(32'h08, 32'hCCCC_0008);
+        do_write(32'h0C, 32'hDDDD_000C);
+        do_read(32'h00); do_read(32'h04); do_read(32'h08); do_read(32'h0C);
+    endtask
+
+endclass : ahb_reg_noninterference_seq
+
+// -------------------------------------------------------------------
 // Random sequence
 // -------------------------------------------------------------------
 class ahb_random_seq extends ahb_base_seq;
@@ -637,7 +719,8 @@ class ahb_base_test extends uvm_test;
 endclass
 
 // -------------------------------------------------------------------
-// Full regression: reset → write/read → error → back2back → boundary → random
+// Full regression: reset → write/read → error → back2back → boundary
+//                  → walking ones/zeros → non-interference → random
 // -------------------------------------------------------------------
 class ahb_full_test extends ahb_base_test;
     `uvm_component_utils(ahb_full_test)
@@ -647,30 +730,36 @@ class ahb_full_test extends ahb_base_test;
     endfunction
 
     virtual task run_phase(uvm_phase phase);
-        ahb_reset_seq         rst_seq;
-        ahb_write_read_seq    wr_seq;
-        ahb_error_seq         err_seq;
-        ahb_back2back_seq     b2b_seq;
-        ahb_boundary_data_seq bnd_seq;
-        ahb_random_seq        rnd_seq;
+        ahb_reset_seq                rst_seq;
+        ahb_write_read_seq           wr_seq;
+        ahb_error_seq                err_seq;
+        ahb_back2back_seq            b2b_seq;
+        ahb_boundary_data_seq        bnd_seq;
+        ahb_walking_ones_seq         walk_seq;
+        ahb_reg_noninterference_seq  ni_seq;
+        ahb_random_seq               rnd_seq;
 
         phase.raise_objection(this);
         `uvm_info("TEST", "=== AHB-Lite Full Regression Test ===", UVM_NONE)
 
-        rst_seq = ahb_reset_seq        ::type_id::create("rst_seq");
-        wr_seq  = ahb_write_read_seq   ::type_id::create("wr_seq");
-        err_seq = ahb_error_seq        ::type_id::create("err_seq");
-        b2b_seq = ahb_back2back_seq    ::type_id::create("b2b_seq");
-        bnd_seq = ahb_boundary_data_seq::type_id::create("bnd_seq");
-        rnd_seq = ahb_random_seq       ::type_id::create("rnd_seq");
+        rst_seq  = ahb_reset_seq               ::type_id::create("rst_seq");
+        wr_seq   = ahb_write_read_seq          ::type_id::create("wr_seq");
+        err_seq  = ahb_error_seq               ::type_id::create("err_seq");
+        b2b_seq  = ahb_back2back_seq           ::type_id::create("b2b_seq");
+        bnd_seq  = ahb_boundary_data_seq       ::type_id::create("bnd_seq");
+        walk_seq = ahb_walking_ones_seq        ::type_id::create("walk_seq");
+        ni_seq   = ahb_reg_noninterference_seq ::type_id::create("ni_seq");
+        rnd_seq  = ahb_random_seq              ::type_id::create("rnd_seq");
         rnd_seq.num_txns = 20;
 
-        rst_seq.start(env.agent.seqr);
-        wr_seq .start(env.agent.seqr);
-        err_seq.start(env.agent.seqr);
-        b2b_seq.start(env.agent.seqr);
-        bnd_seq.start(env.agent.seqr);
-        rnd_seq.start(env.agent.seqr);
+        rst_seq .start(env.agent.seqr);
+        wr_seq  .start(env.agent.seqr);
+        err_seq .start(env.agent.seqr);
+        b2b_seq .start(env.agent.seqr);
+        bnd_seq .start(env.agent.seqr);
+        walk_seq.start(env.agent.seqr);
+        ni_seq  .start(env.agent.seqr);
+        rnd_seq .start(env.agent.seqr);
 
         #200;
         phase.drop_objection(this);
@@ -755,6 +844,48 @@ class ahb_boundary_data_test extends ahb_base_test;
         phase.raise_objection(this);
         `uvm_info("TEST", "=== AHB Boundary Data Test ===", UVM_NONE)
         seq = ahb_boundary_data_seq::type_id::create("seq");
+        seq.start(env.agent.seqr);
+        #50;
+        phase.drop_objection(this);
+    endtask
+endclass
+
+// -------------------------------------------------------------------
+// Walking ones/zeros — all 4 registers
+// -------------------------------------------------------------------
+class ahb_walking_ones_test extends ahb_base_test;
+    `uvm_component_utils(ahb_walking_ones_test)
+
+    function new(string name = "ahb_walking_ones_test", uvm_component parent = null);
+        super.new(name, parent);
+    endfunction
+
+    virtual task run_phase(uvm_phase phase);
+        ahb_walking_ones_seq seq;
+        phase.raise_objection(this);
+        `uvm_info("TEST", "=== AHB Walking Ones/Zeros Test ===", UVM_NONE)
+        seq = ahb_walking_ones_seq::type_id::create("seq");
+        seq.start(env.agent.seqr);
+        #50;
+        phase.drop_objection(this);
+    endtask
+endclass
+
+// -------------------------------------------------------------------
+// Register non-interference
+// -------------------------------------------------------------------
+class ahb_reg_noninterference_test extends ahb_base_test;
+    `uvm_component_utils(ahb_reg_noninterference_test)
+
+    function new(string name = "ahb_reg_noninterference_test", uvm_component parent = null);
+        super.new(name, parent);
+    endfunction
+
+    virtual task run_phase(uvm_phase phase);
+        ahb_reg_noninterference_seq seq;
+        phase.raise_objection(this);
+        `uvm_info("TEST", "=== AHB Register Non-Interference Test ===", UVM_NONE)
+        seq = ahb_reg_noninterference_seq::type_id::create("seq");
         seq.start(env.agent.seqr);
         #50;
         phase.drop_objection(this);
